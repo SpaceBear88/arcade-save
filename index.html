@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex">
+<!-- This page may not load or contact anything: no scripts from elsewhere, no images, no fonts, no fetch, no WebSocket, no forms.
+     The browser enforces this line, so the page cannot send anything even if it tried. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; img-src 'none'; font-src 'none'; media-src 'none'; frame-src 'none'; worker-src 'none'; form-action 'none'; base-uri 'none'">
+<title>PLS:</title>
+<style>body { background: #05080a; color: #ffd27a; font: 14px sans-serif; }</style>
+</head>
+<body>
+<p>PrimeLock arcade save page. It only keeps the arcade's own saves in this browser's local storage and sends nothing anywhere.</p>
+<script>
+// The PrimeLock HUD loads this page in a hidden in-game browser panel and talks to it in two ways:
+//  HUD to page: the HUD changes the part of the address after '#'. That part never leaves the PC (browsers do not send it).
+//               It holds "seq|op|arg".
+//  page to HUD: the page sets its title to "PLS:seq:doc:reply". The game hands the title to the HUD.
+// What is stored: only what the HUD sends, under keys starting with "primelock.arcade." in this browser's local storage, which
+// lives in the player's own Steam browser profile on the player's own PC. No names, no ids, no cookies.
+(function () {
+	'use strict';
+	var PREFIX = 'PLS:';
+	var KEY = 'primelock.arcade.';
+	var MAX_TITLE = 65536;                                   // the probe finds how much of a long title arrives
+	var doc = Math.random().toString(36).slice(2, 8);        // one id per page load: if it changes, the page was reloaded
+	var hashes = 0, last = '';
+	function ls() { try { var k = KEY + '_t'; window.localStorage.setItem(k, '1'); window.localStorage.removeItem(k); return window.localStorage; } catch (e) { return null; } }
+	function sum(s) { var a = 0, i; for (i = 0; i < s.length; i++) a = (a + s.charCodeAt(i)) % 65521; return a; }
+	function reply(seq, body) { var t = PREFIX + seq + ':' + doc + ':' + body; document.title = t.length > MAX_TITLE ? t.slice(0, MAX_TITLE) : t; }
+	function caps() {
+		var s = ls(), err = '', idb = 'no';
+		if (!s) { try { window.localStorage.setItem(KEY + '_t', '1'); } catch (e) { err = String(e && e.name || e).slice(0, 40); } }
+		try { idb = typeof window.indexedDB === 'object' && window.indexedDB ? 'yes' : 'no'; } catch (e) { idb = 'throws'; }
+		return [
+			'origin=' + location.origin,
+			'localStorage=' + (s ? 'yes' : 'no ' + err),
+			'cookies=' + (navigator.cookieEnabled ? 'on' : 'off'),
+			'indexedDB=' + idb,
+			'WebSocket=' + typeof window.WebSocket,
+			'fetch=' + typeof window.fetch,
+			'RTCPeerConnection=' + typeof window.RTCPeerConnection,
+			'serviceWorker=' + ('serviceWorker' in navigator ? 'yes' : 'no'),
+			'hashes=' + hashes
+		].join(',');
+	}
+	function handle(h) {
+		if (!h || h.length < 2 || h === last) return;
+		last = h;
+		var cmd = '', p, seq, op, arg, s, k, v, n;
+		try { cmd = decodeURIComponent(h.slice(1)); } catch (e) { return; }
+		p = cmd.indexOf('|'); if (p < 0) return;
+		seq = cmd.slice(0, p); cmd = cmd.slice(p + 1);
+		p = cmd.indexOf('|'); op = p < 0 ? cmd : cmd.slice(0, p); arg = p < 0 ? '' : cmd.slice(p + 1);
+		if (!/^\d{1,9}$/.test(seq)) return;
+		s = ls();
+		if (op === 'hello') { reply(seq, 'hello|' + caps()); return; }
+		if (op === 'ping') { reply(seq, 'pong|' + hashes); return; }
+		if (op === 'echo') { reply(seq, 'echo|' + arg.length + '|' + sum(arg)); return; }
+		if (op === 'big') { n = Math.min(MAX_TITLE, Math.max(0, parseInt(arg, 10) || 0)); reply(seq, 'big|' + new Array(n + 1).join('x')); return; }
+		if (op === 'set' || op === 'get') {
+			p = arg.indexOf('='); k = p < 0 ? arg : arg.slice(0, p); v = p < 0 ? '' : arg.slice(p + 1);
+			if (!/^[a-z0-9_.]{1,40}$/.test(k) || v.length > 200000) { reply(seq, op + '|bad'); return; }
+			if (!s) { reply(seq, op + '|nostore'); return; }
+			try {
+				if (op === 'set') { s.setItem(KEY + k, v); reply(seq, 'set|ok|' + v.length); }
+				else { v = s.getItem(KEY + k); reply(seq, 'get|' + (v === null ? '-' : 'ok|' + v)); }
+			} catch (e) { reply(seq, op + '|error|' + String(e && e.name || e).slice(0, 40)); }
+			return;
+		}
+		reply(seq, 'unknown');
+	}
+	window.addEventListener('hashchange', function () { hashes++; handle(location.hash); });
+	if (location.hash) handle(location.hash); else reply(0, 'ready');
+})();
+</script>
+</body>
+</html>
