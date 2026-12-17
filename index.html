@@ -13,66 +13,70 @@
 <body>
 <p>PrimeLock arcade save page. It only keeps the arcade's own saves in this browser's local storage and sends nothing anywhere.</p>
 <script>
+// RELEASE PAGE, version 1. Once real saves exist this file may only gain operations; nothing here may change meaning or go.
 // The PrimeLock HUD loads this page in a hidden in-game browser panel and talks to it in two ways:
 //  HUD to page: the HUD changes the part of the address after '#'. That part never leaves the PC (browsers do not send it).
-//               It holds "seq|op|arg".
-//  page to HUD: the page sets its title to "PLS:seq:doc:reply". The game hands the title to the HUD.
-// What is stored: only what the HUD sends, under keys starting with "primelock.arcade." in this browser's local storage, which
-// lives in the player's own Steam browser profile on the player's own PC. No names, no ids, no cookies.
+//               It holds "seq|op|arg". Only a change counts: a command that is already in the address when the page loads
+//               is never run (the HUD always loads the bare address first), so a link to this page only gets "ready".
+//  page to HUD: the page sets its title to "PLS:seq:doc:reply". The game hands the title to the HUD (about 4,078 characters
+//               arrive at most, so long answers come in chunks of 3,000).
+// Operations (version 1):
+//  ver                 -> "ver|1"
+//  ping                -> "pong"
+//  get <key>@<offset>  -> "get|ok|<total length>|<offset>|<up to 3000 characters>"  or  "get|none"  (key: save or save.prev)
+//  put save=<value>    -> "put|ok|<length>": the stored save is first copied to save.prev, then the new value is stored
+// Anything else        -> "unknown" (so a newer HUD can tell an older page). There is no delete, ever.
+// What is stored: only what the HUD sends, under "primelock.arcade.save" and "primelock.arcade.save.prev" in this browser's
+// local storage, which lives in the player's own Steam browser profile on the player's own PC. The page never reads inside a
+// value: the save format belongs to the HUD. No names, no ids, no cookies.
 (function () {
 	'use strict';
 	var PREFIX = 'PLS:';
 	var KEY = 'primelock.arcade.';
-	var MAX_TITLE = 65536;                                   // the probe finds how much of a long title arrives
+	var NAMES = { 'save': 1, 'save.prev': 1 };
+	var CHUNK = 3000;
+	var MAX_VALUE = 16000;
 	var doc = Math.random().toString(36).slice(2, 8);        // one id per page load: if it changes, the page was reloaded
-	var hashes = 0, last = '';
+	var last = '';
 	function ls() { try { var k = KEY + '_t'; window.localStorage.setItem(k, '1'); window.localStorage.removeItem(k); return window.localStorage; } catch (e) { return null; } }
-	function sum(s) { var a = 0, i; for (i = 0; i < s.length; i++) a = (a + s.charCodeAt(i)) % 65521; return a; }
-	function reply(seq, body) { var t = PREFIX + seq + ':' + doc + ':' + body; document.title = t.length > MAX_TITLE ? t.slice(0, MAX_TITLE) : t; }
-	function caps() {
-		var s = ls(), err = '', idb = 'no';
-		if (!s) { try { window.localStorage.setItem(KEY + '_t', '1'); } catch (e) { err = String(e && e.name || e).slice(0, 40); } }
-		try { idb = typeof window.indexedDB === 'object' && window.indexedDB ? 'yes' : 'no'; } catch (e) { idb = 'throws'; }
-		return [
-			'origin=' + location.origin,
-			'localStorage=' + (s ? 'yes' : 'no ' + err),
-			'cookies=' + (navigator.cookieEnabled ? 'on' : 'off'),
-			'indexedDB=' + idb,
-			'WebSocket=' + typeof window.WebSocket,
-			'fetch=' + typeof window.fetch,
-			'RTCPeerConnection=' + typeof window.RTCPeerConnection,
-			'serviceWorker=' + ('serviceWorker' in navigator ? 'yes' : 'no'),
-			'hashes=' + hashes
-		].join(',');
-	}
+	function reply(seq, body) { document.title = PREFIX + seq + ':' + doc + ':' + body; }
 	function handle(h) {
 		if (!h || h.length < 2 || h === last) return;
 		last = h;
-		var cmd = '', p, seq, op, arg, s, k, v, n;
+		var cmd = '', p, seq, op, arg, s, k, v, at;
 		try { cmd = decodeURIComponent(h.slice(1)); } catch (e) { return; }
 		p = cmd.indexOf('|'); if (p < 0) return;
 		seq = cmd.slice(0, p); cmd = cmd.slice(p + 1);
 		p = cmd.indexOf('|'); op = p < 0 ? cmd : cmd.slice(0, p); arg = p < 0 ? '' : cmd.slice(p + 1);
 		if (!/^\d{1,9}$/.test(seq)) return;
+		if (op === 'ver') { reply(seq, 'ver|1'); return; }
+		if (op === 'ping') { reply(seq, 'pong'); return; }
 		s = ls();
-		if (op === 'hello') { reply(seq, 'hello|' + caps()); return; }
-		if (op === 'ping') { reply(seq, 'pong|' + hashes); return; }
-		if (op === 'echo') { reply(seq, 'echo|' + arg.length + '|' + sum(arg)); return; }
-		if (op === 'big') { n = Math.min(MAX_TITLE, Math.max(0, parseInt(arg, 10) || 0)); reply(seq, 'big|' + new Array(n + 1).join('x')); return; }
-		if (op === 'set' || op === 'get') {
-			p = arg.indexOf('='); k = p < 0 ? arg : arg.slice(0, p); v = p < 0 ? '' : arg.slice(p + 1);
-			if (!/^[a-z0-9_.]{1,40}$/.test(k) || v.length > 200000) { reply(seq, op + '|bad'); return; }
-			if (!s) { reply(seq, op + '|nostore'); return; }
+		if (op === 'get') {
+			p = arg.lastIndexOf('@'); k = p < 0 ? arg : arg.slice(0, p); at = p < 0 ? 0 : parseInt(arg.slice(p + 1), 10);
+			if (!NAMES[k] || !(at >= 0)) { reply(seq, 'get|bad'); return; }
+			if (!s) { reply(seq, 'get|nostore'); return; }
+			try { v = s.getItem(KEY + k); } catch (e) { reply(seq, 'get|error'); return; }
+			if (v === null) { reply(seq, 'get|none'); return; }
+			reply(seq, 'get|ok|' + v.length + '|' + at + '|' + v.slice(at, at + CHUNK));
+			return;
+		}
+		if (op === 'put') {
+			p = arg.indexOf('='); k = p < 0 ? '' : arg.slice(0, p); v = p < 0 ? '' : arg.slice(p + 1);
+			if (k !== 'save' || !v || v.length > MAX_VALUE) { reply(seq, 'put|bad'); return; }
+			if (!s) { reply(seq, 'put|nostore'); return; }
 			try {
-				if (op === 'set') { s.setItem(KEY + k, v); reply(seq, 'set|ok|' + v.length); }
-				else { v = s.getItem(KEY + k); reply(seq, 'get|' + (v === null ? '-' : 'ok|' + v)); }
-			} catch (e) { reply(seq, op + '|error|' + String(e && e.name || e).slice(0, 40)); }
+				var old = s.getItem(KEY + 'save');
+				if (old !== null && old !== v) s.setItem(KEY + 'save.prev', old);
+				s.setItem(KEY + 'save', v);
+				reply(seq, 'put|ok|' + v.length);
+			} catch (e) { reply(seq, 'put|error'); }
 			return;
 		}
 		reply(seq, 'unknown');
 	}
-	window.addEventListener('hashchange', function () { hashes++; handle(location.hash); });
-	if (location.hash) handle(location.hash); else reply(0, 'ready');
+	window.addEventListener('hashchange', function () { handle(location.hash); });
+	last = location.hash; reply(0, 'ready');
 })();
 </script>
 </body>
